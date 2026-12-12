@@ -13,6 +13,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Yearly XML resolutions now follow calendar anniversaries across leap years. February 29 falls on February 28 in non-leap years (#23).
+
 ### Removed
 
 ## [1.3.0] - 2026-07-16

@@ -1,6 +1,8 @@
 """Module defining the ParserInterface for parsing XML data into pandas DataFrames."""
 
 from abc import ABC, abstractmethod
+from calendar import monthrange
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -50,33 +52,32 @@ class ParserInterface(ABC):
         return namespace
 
     @classmethod
-    def _get_resolution_interval(cls, period_element, namespace) -> timedelta:
-        """Convert the resolution (e.g., 'PT60M', 'PT15M') to the corresponding number of minutes.
-
-        Args:
-            period_element: The XML element containing the resolution information.
-            namespace: The XML namespace for parsing.
-
-        Returns:
-            timedelta: The resolution interval as a timedelta object.
-
-        """
+    def _get_resolution_interval(cls, period_element, namespace, start: datetime) -> Callable[[int], datetime]:
+        """Return a timestamp function for zero-based offsets from the period start."""
         resolution = period_element.find("ns:resolution", namespace).text
+        if resolution.startswith("P") and resolution.endswith("Y"):
+            years = int(resolution[1:-1])
 
-        if resolution.startswith("PT"):
-            if "H" in resolution:
-                return timedelta(hours=int(resolution.split("PT")[1].replace("H", "")))
-            elif "M" in resolution:
-                return timedelta(minutes=int(resolution.split("PT")[1].replace("M", "")))
-        elif resolution.startswith("P"):
-            if "D" in resolution:
-                return timedelta(days=int(resolution.split("P")[1].replace("D", "")))
-            elif "W" in resolution:
-                return timedelta(weeks=int(resolution.split("P")[1].replace("W", "")))
-            elif "Y" in resolution:
-                return timedelta(days=365 * int(resolution.split("P")[1].replace("Y", "")))
+            def anniversary(offset: int) -> datetime:
+                # Anchor to the original day so a clamped Feb 28 returns to Feb 29 in leap years.
+                year = start.year + years * offset
+                day = min(start.day, monthrange(year, start.month)[1])
+                return start.replace(year=year, day=day)
 
-        raise ValueError(f"Unsupported resolution format: {resolution}")
+            return anniversary
+
+        if resolution.startswith("PT") and resolution.endswith("H"):
+            interval = timedelta(hours=int(resolution[2:-1]))
+        elif resolution.startswith("PT") and resolution.endswith("M"):
+            interval = timedelta(minutes=int(resolution[2:-1]))
+        elif resolution.startswith("P") and resolution.endswith("D"):
+            interval = timedelta(days=int(resolution[1:-1]))
+        elif resolution.startswith("P") and resolution.endswith("W"):
+            interval = timedelta(weeks=int(resolution[1:-1]))
+        else:
+            raise ValueError(f"Unsupported resolution format: {resolution}")
+
+        return lambda offset: start + interval * offset
 
     @classmethod
     def parse(cls, xml_data: bytes) -> list[TimeSeriesData]:
@@ -119,7 +120,7 @@ class ParserInterface(ABC):
         )
         end_date = datetime.strptime(period_element.find("ns:timeInterval/ns:end", namespace).text, "%Y-%m-%dT%H:%MZ")
 
-        resolution = cls._get_resolution_interval(period_element, namespace)
+        timestamp = cls._get_resolution_interval(period_element, namespace, start_date)
 
         for point in period_element.findall("ns:Point", namespace):
             position = int(point.find("ns:position", namespace).text)
@@ -127,7 +128,7 @@ class ParserInterface(ABC):
 
             data_rows.append(
                 (
-                    start_date + resolution * (position - 1),
+                    timestamp(position - 1),
                     quantity,
                 )
             )
